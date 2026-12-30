@@ -28,7 +28,7 @@ export default {
       return new Response("webhook OK");
     }
 
-    if (url.pathname !== "/webhook") return new Response("dadpors v5");
+    if (url.pathname !== "/webhook") return new Response("dadpors v6");
 
     try {
       const bot = new Bot(env.BOT_TOKEN);

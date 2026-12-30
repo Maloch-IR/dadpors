@@ -4,6 +4,7 @@ import {
   doneKb, opinionKb, publishKb, previewKb,
 } from "./keyboards";
 import { historyPages, logEvent } from "./history";
+import { mustJoin, offerPublish } from "./channel";
 
 const MAX_PARTS = 10;
 
@@ -64,6 +65,11 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
   const limitOf = async (id: number) =>
     Math.max(0, Number((await setting("limit")) ?? 10) + Number((await setting(`bonus:${id}`)) ?? 0));
 
+  const askJoin = (ctx: Context, link: string) =>
+    ctx.reply("برای ثبت سؤال، اول عضو کانال انجمن شو و بعد «عضو شدم» را بزن.", {
+      reply_markup: new InlineKeyboard().url("📢 عضویت در کانال", link).row().text("✅ عضو شدم", "joined"),
+    });
+
   // ثبت کاربر و بررسی بلاک
   c.use(async (ctx, next) => {
     const u = ctx.from;
@@ -104,6 +110,8 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
     if (off) return ctx.reply(off);
     if ((await used(id)) + 1 > (await limitOf(id)))
       return ctx.reply("سهمیه‌ی این ماه تمام شده است.");
+    const link = await mustJoin(db, ctx.api, id);
+    if (link) return askJoin(ctx, link);
     await setDraft(id, { step: "type", parts: [] });
     await ctx.reply("نوع پرسش را انتخاب کن:", { reply_markup: typeKb() });
   });
@@ -145,6 +153,13 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
     if (!q) return;
     for (const page of await historyPages(db, q.id, STATUS[q.status]))
       await ctx.reply(page, { parse_mode: "HTML" });
+  });
+
+  c.callbackQuery("joined", async (ctx) => {
+    if (await mustJoin(db, ctx.api, ctx.from.id))
+      return ctx.answerCallbackQuery({ text: "هنوز عضو کانال نیستی.", show_alert: true });
+    await ctx.answerCallbackQuery();
+    await ctx.editMessageText("عضویت تأیید شد ✅ حالا «❓ پرسش جدید» را بزن.");
   });
 
   c.callbackQuery("cancel", async (ctx) => {
@@ -283,6 +298,7 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
       await db.prepare("UPDATE questions SET status = 'closed' WHERE id = ?").bind(qid).run();
       await logEvent(db, qid, "پرسشگر جوابش را گرفت و تیکت بسته شد");
       await onChange(qid);
+      await offerPublish(db, ctx.api, qid);
       return ctx.reply("خوشحالیم که کمک کرد ✅ تیکت بسته شد.");
     }
     await setDraft(ctx.from.id, { step: "follow", qid, parts: [] });

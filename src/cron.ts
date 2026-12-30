@@ -1,5 +1,6 @@
 import { Api } from "grammy";
 import { logEvent } from "./history";
+import { offerPublish } from "./channel";
 import { cardKb, refreshCard, getSetting, setSetting, code, HOUR } from "./council";
 
 const REMIND_BEFORE = 3 * HOUR;
@@ -108,6 +109,7 @@ export async function runCron(db: any, api: Api, adminId: number) {
     if (!r.meta.changes) return;
     await logEvent(db, q.id, "به دلیل بی‌پاسخ ماندن خودکار بسته شد");
     await refreshCard(db, api, q.id);
+    await offerPublish(db, api, q.id);
     await api.sendMessage(q.user_id, `⚪️ تیکت ${code(q.id)} به دلیل ۴۸ ساعت بی‌پاسخ ماندن بسته شد.`);
   });
 }

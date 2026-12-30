@@ -1,6 +1,7 @@
 import { Api, Composer, Context, InlineKeyboard } from "grammy";
 import { COURSES } from "./keyboards";
 import { historyPages, logEvent } from "./history";
+import { publish } from "./channel";
 
 export const HOUR = 3600000;
 export const code = (id: number) => `Q-${id + 1000}`;
@@ -348,6 +349,12 @@ export function council(db: any, adminId: number) {
         .bind(qid, ctx.from.id, m.kind, m.text, m.file_id, Date.now())));
     await ctx.editMessageText(`📤 پاسخ قبلی برای ${code(qid)} ارسال شد.`);
     await refresh(ctx.api, qid);
+  });
+
+  c.callbackQuery(/^c:pub:(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const ok = await publish(db, ctx.api, Number(ctx.match![1]));
+    await ctx.editMessageText(ok ? "📢 در کانال منتشر شد." : "قبلاً منتشر شده یا کانال تنظیم نشده است.");
   });
 
   c.callbackQuery("c:discard", async (ctx) => {

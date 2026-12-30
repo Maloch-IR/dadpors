@@ -8,7 +8,8 @@ const home = () =>
     .text("📊 آمار", "a:stats").text("👥 کاربران", "a:users:0").row()
     .text("⛔ بلاک‌شده‌ها", "a:blocked:0").text("🎓 شورا", "a:council").row()
     .text("📚 سقف ماهانه", "a:ask:limit").text("✉️ پیام همگانی", "a:ask:cast").row()
-    .text("💾 خروجی", "a:export").text("🔌 روشن / خاموش", "a:power");
+    .text("💾 خروجی", "a:export").text("🔌 روشن / خاموش", "a:power").row()
+    .text("📢 کانال و جوین اجباری", "a:channels");
 const back = () => new InlineKeyboard().text("↩️ پنل", "a:home");
 
 export function admin(db: any, adminId: number) {
@@ -128,7 +129,28 @@ export function admin(db: any, adminId: number) {
     await show(ctx, ...(await councilView()));
   });
 
-  only.callbackQuery(/^a:ask:(limit|cast|find|off)$/, async (ctx) => {
+  const channelView = async (): Promise<[string, InlineKeyboard]> => {
+    const on = (await getSetting(db, "join_on")) === "1";
+    return [
+      [
+        `کانال انتشار: ${(await getSetting(db, "pub_channel")) || "تنظیم نشده"}`,
+        `کانال جوین اجباری: ${(await getSetting(db, "join_channel")) || "تنظیم نشده"}`,
+        `جوین اجباری: ${on ? "روشن" : "خاموش"}`,
+        `از سؤال شماره‌ی: ${(await getSetting(db, "join_from")) ?? "2"}`,
+      ].join("\n"),
+      new InlineKeyboard()
+        .text("کانال انتشار", "a:ask:pubch").text("کانال جوین", "a:ask:joinch").row()
+        .text(on ? "جوین: خاموش کن" : "جوین: روشن کن", "a:join").text("از سؤال چندم", "a:ask:joinfrom").row()
+        .text("↩️ پنل", "a:home"),
+    ];
+  };
+  only.callbackQuery("a:channels", async (ctx) => show(ctx, ...(await channelView())));
+  only.callbackQuery("a:join", async (ctx) => {
+    await setSetting(db, "join_on", (await getSetting(db, "join_on")) === "1" ? "0" : "1");
+    await show(ctx, ...(await channelView()));
+  });
+
+  only.callbackQuery(/^a:ask:(limit|cast|find|off|pubch|joinch|joinfrom)$/, async (ctx) => {
     const what = ctx.match![1];
     await wait(what);
     const limit = (await getSetting(db, "limit")) ?? "10";
@@ -136,6 +158,9 @@ export function admin(db: any, adminId: number) {
       limit: `سقف فعلی: ${limit}. عدد جدید را بفرست.`,
       cast: "پیامی را که باید برای همه برود بفرست (متن، عکس، فایل، ...).",
       find: "آیدی عددی یا یوزرنیم کاربر را بفرست.",
+      pubch: "یوزرنیم کانال انتشار را بفرست (مثلاً @mychannel). ربات باید ادمین آن باشد.",
+      joinch: "یوزرنیم کانال جوین اجباری را بفرست (مثلاً @mychannel). ربات باید ادمین آن باشد.",
+      joinfrom: "از سؤال چندمِ هر کاربر عضویت اجباری شود؟ (۱ یعنی از اولین سؤال)",
       off: "متنی را که هنگام خاموشی به دانشجو نشان داده شود بفرست.",
     }[what]!);
   });
@@ -191,8 +216,23 @@ export function admin(db: any, adminId: number) {
         reply_markup: new InlineKeyboard().text("📤 ارسال", `a:cast:${ctx.message.message_id}`).text("❌ انصراف", "a:home"),
       });
     if (!text) return ctx.reply("فقط متن. دوباره از پنل امتحان کن.", { reply_markup: back() });
+    const num = () => Number(text.replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))));
+    if (what === "pubch" || what === "joinch") {
+      if (!/^@\w{4,}$/.test(text)) return ctx.reply("یوزرنیم باید با @ شروع شود.", { reply_markup: back() });
+      const m = await ctx.api.getChatMember(text, ctx.me.id).catch(() => null);
+      if (m?.status !== "administrator")
+        return ctx.reply("اول ربات را ادمین این کانال کن.", { reply_markup: back() });
+      await setSetting(db, what === "pubch" ? "pub_channel" : "join_channel", text);
+      return ctx.reply("کانال ثبت شد ✅", { reply_markup: back() });
+    }
+    if (what === "joinfrom") {
+      const n = num();
+      if (!Number.isInteger(n) || n < 1) return ctx.reply("عدد معتبر نیست.", { reply_markup: back() });
+      await setSetting(db, "join_from", String(n));
+      return ctx.reply("ثبت شد ✅", { reply_markup: back() });
+    }
     if (what === "limit") {
-      const n = Number(text.replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))));
+      const n = num();
       if (!Number.isInteger(n) || n < 0 || n > 1000) return ctx.reply("عدد معتبر نیست.", { reply_markup: back() });
       await setSetting(db, "limit", String(n));
       return ctx.reply(`سقف ماهانه ${n} شد ✅`, { reply_markup: back() });
