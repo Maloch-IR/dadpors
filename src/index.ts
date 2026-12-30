@@ -23,7 +23,11 @@ export default {
 
     bot
       .chatType("private")
-      .errorBoundary((err) => console.error(err.error))
+      .errorBoundary(async (err) => {
+        console.error(err.error);
+        const msg = String((err.error as any)?.message ?? err.error);
+        await err.ctx.reply("خطا: " + msg);
+      })
       .use(student(env.DB));
 
     if (url.pathname === "/webhook")
@@ -34,5 +38,3 @@ export default {
     return new Response("dadpors is running");
   },
 };
-
-// redeploy
