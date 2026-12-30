@@ -1,4 +1,5 @@
 import { Bot, webhookCallback } from "grammy";
+import { student } from "./student";
 
 interface Env {
   DB: any;
@@ -20,13 +21,10 @@ export default {
       return new Response("webhook OK");
     }
 
-    bot.command("start", async (ctx) => {
-      const u = ctx.from!;
-      await env.DB.prepare(
-        "INSERT OR IGNORE INTO users (id, username, name, created_at) VALUES (?, ?, ?, ?)"
-      ).bind(u.id, u.username ?? null, u.first_name, Date.now()).run();
-      await ctx.reply("سلام! به دادپرس خوش آمدی ⚖️");
-    });
+    bot
+      .chatType("private")
+      .errorBoundary((err) => console.error(err.error))
+      .use(student(env.DB));
 
     if (url.pathname === "/webhook")
       return webhookCallback(bot, "cloudflare-mod", {
