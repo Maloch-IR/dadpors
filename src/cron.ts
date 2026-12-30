@@ -19,7 +19,30 @@ async function tagCouncil(db: any, api: Api, group: number, text: string, replyT
   });
 }
 
-export async function runCron(db: any, api: Api) {
+// پیام همگانی: در هر اجرا ۲۰ نفر
+async function broadcast(db: any, api: Api, adminId: number) {
+  const raw = await getSetting(db, "cast");
+  if (!raw) return;
+  const job = JSON.parse(raw);
+  const { results } = await db
+    .prepare("SELECT id FROM users WHERE id > ? AND blocked = 0 ORDER BY id LIMIT 20")
+    .bind(job.last).all();
+  if (!results.length) {
+    await setSetting(db, "cast", "");
+    await api.sendMessage(adminId, `✉️ ارسال همگانی تمام شد. موفق: ${job.ok} | ناموفق: ${job.fail}`);
+    return;
+  }
+  for (const u of results as any[]) {
+    await api.copyMessage(u.id, adminId, job.msg).then(() => job.ok++, () => job.fail++);
+    job.last = u.id;
+  }
+  await setSetting(db, "cast", JSON.stringify(job));
+}
+
+export async function runCron(db: any, api: Api, adminId: number) {
+  await broadcast(db, api, adminId);
+  // کارهای زمان‌دار فقط هر ۱۵ دقیقه
+  if (new Date().getUTCMinutes() % 15 !== 0) return;
   const group = Number(await getSetting(db, "group_id"));
   const now = Date.now();
   const list = async (sql: string, ...args: any[]) =>

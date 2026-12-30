@@ -4,7 +4,6 @@ import {
   doneKb, opinionKb, publishKb, previewKb,
 } from "./keyboards";
 
-const LIMIT = 10; // سقف ماهانه
 const MAX_PARTS = 10;
 
 type Part = { kind: "text" | "photo" | "voice"; text: string | null; file_id: string | null };
@@ -58,6 +57,12 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
       .reduce((s: number, q: any) => s + (q.status === "rejected" ? 0.5 : 1), 0);
   };
 
+  const setting = async (key: string): Promise<string | null> =>
+    (await db.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first())?.value ?? null;
+  // سقف کلی به‌علاوه‌ی سهمیه‌ی اضافه‌ی همین کاربر
+  const limitOf = async (id: number) =>
+    Math.max(0, Number((await setting("limit")) ?? 10) + Number((await setting(`bonus:${id}`)) ?? 0));
+
   // ثبت کاربر و بررسی بلاک
   c.use(async (ctx, next) => {
     const u = ctx.from;
@@ -94,7 +99,9 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
     const id = ctx.from!.id;
     if (!(await getUser(id)).term)
       return ctx.reply("اول ترمت را انتخاب کن:", { reply_markup: termKb() });
-    if ((await used(id)) + 1 > LIMIT)
+    const off = await setting("bot_off");
+    if (off) return ctx.reply(off);
+    if ((await used(id)) + 1 > (await limitOf(id)))
       return ctx.reply("سهمیه‌ی این ماه تمام شده است.");
     await setDraft(id, { step: "type", parts: [] });
     await ctx.reply("نوع پرسش را انتخاب کن:", { reply_markup: typeKb() });
@@ -114,8 +121,9 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
 
   c.hears(MENU.quota, async (ctx) => {
     await setDraft(ctx.from!.id, null);
-    const left = Math.max(0, LIMIT - (await used(ctx.from!.id)));
-    await ctx.reply(`سهمیه‌ی باقی‌مانده‌ی این ماه: ${left} از ${LIMIT}`);
+    const limit = await limitOf(ctx.from!.id);
+    const left = Math.max(0, limit - (await used(ctx.from!.id)));
+    await ctx.reply(`سهمیه‌ی باقی‌مانده‌ی این ماه: ${left} از ${limit}`);
   });
 
   c.hears(MENU.help, async (ctx) => {
@@ -219,7 +227,9 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
       "UPDATE users SET state = NULL WHERE id = ? AND state IS NOT NULL"
     ).bind(id).run();
     if (!claim.meta.changes) return;
-    if ((await used(id)) + 1 > LIMIT) return ctx.editMessageText("سهمیه‌ی این ماه تمام شده است.");
+    const off = await setting("bot_off");
+    if (off) return ctx.editMessageText(off);
+    if ((await used(id)) + 1 > (await limitOf(id))) return ctx.editMessageText("سهمیه‌ی این ماه تمام شده است.");
 
     const now = Date.now();
     const q = await db.prepare(
