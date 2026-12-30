@@ -21,20 +21,23 @@ export default {
       return new Response("webhook OK");
     }
 
-    bot
-      .chatType("private")
-      .errorBoundary(async (err) => {
-        console.error(err.error);
-        const msg = String((err.error as any)?.message ?? err.error);
-        await err.ctx.reply("خطا: " + msg);
-      })
-      .use(student(env.DB));
+    if (url.pathname !== "/webhook") return new Response("dadpors debug");
 
-    if (url.pathname === "/webhook")
-      return webhookCallback(bot, "cloudflare-mod", {
+    const copy = request.clone();
+    try {
+      bot.chatType("private").use(student(env.DB));
+      bot.catch((e) => { throw e.error; });
+      return await webhookCallback(bot, "cloudflare-mod", {
         secretToken: env.WEBHOOK_SECRET,
       })(request);
-
-    return new Response("dadpors is running");
+    } catch (e: any) {
+      console.error(e);
+      const update: any = await copy.json();
+      const chat =
+        update.message?.chat.id ?? update.callback_query?.message?.chat.id;
+      if (chat)
+        await bot.api.sendMessage(chat, "خطا: " + String(e?.error?.message ?? e?.message ?? e));
+      return new Response("ok");
+    }
   },
 };
