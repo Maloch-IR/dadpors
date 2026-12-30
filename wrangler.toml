@@ -5,4 +5,4 @@ compatibility_date = "2026-12-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "dadpors-db"
-database_id = "PASTE_DATABASE_ID"
+database_id = "686d0fd1-1c9b-48c4-81b2-064caeca9e74"
