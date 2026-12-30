@@ -1,11 +1,12 @@
 import { Api } from "grammy";
-import { refreshCard, getSetting, setSetting, code, HOUR } from "./council";
+import { logEvent } from "./history";
+import { cardKb, refreshCard, getSetting, setSetting, code, HOUR } from "./council";
 
 const REMIND_BEFORE = 3 * HOUR;
 const CLOSE_AFTER = 48 * HOUR;
 
 // پیام گروه با تگ همه‌ی اعضای شورا
-async function tagCouncil(db: any, api: Api, group: number, text: string, replyTo: number) {
+async function tagCouncil(db: any, api: Api, group: number, text: string, replyTo: number, keyboard?: any) {
   const { results } = await db.prepare("SELECT user_id, role AS name FROM council").all();
   let body = text + "\n";
   const entities: any[] = [];
@@ -15,6 +16,7 @@ async function tagCouncil(db: any, api: Api, group: number, text: string, replyT
   }
   await api.sendMessage(group, body, {
     entities,
+    reply_markup: keyboard,
     reply_parameters: { message_id: replyTo, allow_sending_without_reply: true },
   });
 }
@@ -57,6 +59,7 @@ export async function runCron(db: any, api: Api, adminId: number) {
     const r = await db.prepare("UPDATE questions SET status = 'held', deadline = ? WHERE id = ? AND status = 'pending'")
       .bind(now + 48 * HOUR, q.id).run();
     if (!r.meta.changes) return;
+    await logEvent(db, q.id, "مهلت تمام شد و خودکار تعلیق شد");
     await refreshCard(db, api, q.id);
     await api.sendMessage(q.user_id, `⏸ پاسخ سؤال ${code(q.id)} بیشتر زمان می‌برد (حداقل ۴۸ ساعت).`);
     if (group) await tagCouncil(db, api, group, `⏸ ${code(q.id)} در مهلت پاسخ داده نشد و تعلیق شد.`, q.card_msg_id);
@@ -77,6 +80,24 @@ export async function runCron(db: any, api: Api, adminId: number) {
     });
   }
 
+  // یادآوری هر ۱۲ ساعت در دوره‌ی تعلیق، تا وقتی پاسخ یا «جواب پیدا نشد» ثبت شود
+  if (group) {
+    const { results } = await db.prepare("SELECT * FROM questions WHERE status = 'held' ORDER BY deadline LIMIT 30").all();
+    let sent = 0;
+    await each(results as any[], async (q) => {
+      const n = Math.floor((now - (q.deadline - 48 * HOUR)) / (12 * HOUR));
+      const mark = `${q.deadline}:${n}`;
+      if (n < 1 || sent >= 5 || (await getSetting(db, `holdrem:${q.id}`)) === mark) return;
+      sent++;
+      const left = Math.ceil((q.deadline - now) / HOUR);
+      const note = left > 0 ? `حدود ${left} ساعت از مهلت مانده.` : "مهلت ۴۸ ساعته تمام شده!";
+      await tagCouncil(db, api, group,
+        `🔎 ${code(q.id)} هنوز در تعلیق است. ${note}\nاگر جواب پیدا شد، قائم‌مقام از دکمه‌ی زیر ارسالش کند.`,
+        q.card_msg_id, cardKb(q));
+      await setSetting(db, `holdrem:${q.id}`, mark);
+    });
+  }
+
   // ۳) بستن خودکار تیکت بدون واکنش پرسشگر
   await each(await list(
     "SELECT * FROM questions WHERE (status = 'answered' AND closed_at <= ?) OR (status = 'need_info' AND deadline <= ?)",
@@ -85,6 +106,7 @@ export async function runCron(db: any, api: Api, adminId: number) {
     const r = await db.prepare("UPDATE questions SET status = 'closed', closed_at = ? WHERE id = ? AND status = ?")
       .bind(now, q.id, q.status).run();
     if (!r.meta.changes) return;
+    await logEvent(db, q.id, "به دلیل بی‌پاسخ ماندن خودکار بسته شد");
     await refreshCard(db, api, q.id);
     await api.sendMessage(q.user_id, `⚪️ تیکت ${code(q.id)} به دلیل ۴۸ ساعت بی‌پاسخ ماندن بسته شد.`);
   });

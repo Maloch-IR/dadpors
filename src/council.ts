@@ -1,5 +1,6 @@
 import { Api, Composer, Context, InlineKeyboard } from "grammy";
 import { COURSES } from "./keyboards";
+import { historyPages, logEvent } from "./history";
 
 export const HOUR = 3600000;
 export const code = (id: number) => `Q-${id + 1000}`;
@@ -13,7 +14,7 @@ const REASONS = [
   "مربوط به پرونده‌ی واقعی است.",
 ];
 
-const STATUS: Record<string, string> = {
+export const STATUS: Record<string, string> = {
   pending: "🟡 در انتظار پاسخ",
   held: "⏸ تعلیق",
   need_info: "❓ منتظر توضیح پرسشگر",
@@ -29,11 +30,11 @@ export const setSetting = (db: any, key: string, value: string) =>
 const delSetting = (db: any, key: string) =>
   db.prepare("DELETE FROM settings WHERE key = ?").bind(key).run();
 
-const getQ = (db: any, id: number) =>
+export const getQ = (db: any, id: number) =>
   db.prepare("SELECT q.*, u.term FROM questions q JOIN users u ON u.id = q.user_id WHERE q.id = ?")
     .bind(id).first();
 
-const cardKb = (q: any) => {
+export const cardKb = (q: any) => {
   if (q.status === "pending")
     return new InlineKeyboard()
       .text("✅ ثبت پاسخ نهایی", `c:ans:${q.id}`).row()
@@ -54,7 +55,7 @@ const cardText = async (db: any, q: any) => {
     .bind(q.id).all();
   const join = (f: (k: string) => boolean) =>
     results.filter((m: any) => f(m.kind) && m.text).map((m: any) => m.text).join("\n");
-  const question = join((k) => !k.startsWith("opinion") && !k.startsWith("answer"));
+  const question = join((k) => ["text", "photo", "voice"].includes(k));
   const opinion = join((k) => k.startsWith("opinion"));
   const hasOpinion = results.some((m: any) => m.kind.startsWith("opinion"));
   return [
@@ -140,6 +141,38 @@ export function council(db: any, adminId: number) {
     }
   });
 
+  // سیر پرسش: همه‌ی اعضای شورا می‌توانند ببینند
+  c.callbackQuery(/^c:(hist|files):(\d+)$/, async (ctx) => {
+    const qid = Number(ctx.match![2]);
+    const member = await db.prepare("SELECT user_id FROM council WHERE user_id = ?").bind(ctx.from.id).first();
+    const roles = [await getSetting(db, "deputy"), await getSetting(db, "backup")];
+    if (String(ctx.chat?.id) !== (await getSetting(db, "group_id")) || (!member && !roles.includes(String(ctx.from.id))))
+      return ctx.answerCallbackQuery({ text: "فقط اعضای شورا.", show_alert: true });
+    await ctx.answerCallbackQuery();
+    const q = await getQ(db, qid);
+    const extra = { reply_parameters: { message_id: q.card_msg_id, allow_sending_without_reply: true } };
+    const { results } = await db.prepare(
+      "SELECT kind, file_id FROM messages WHERE question_id = ? AND file_id IS NOT NULL ORDER BY id"
+    ).bind(qid).all();
+    if (ctx.match![1] === "files") {
+      for (const m of results as any[]) {
+        if (m.kind.endsWith("photo")) await ctx.api.sendPhoto(ctx.chat!.id, m.file_id, extra);
+        else await ctx.api.sendVoice(ctx.chat!.id, m.file_id, extra);
+      }
+      return;
+    }
+    const pages = await historyPages(db, qid, STATUS[q.status]);
+    for (let i = 0; i < pages.length; i++) {
+      const last = i === pages.length - 1;
+      await ctx.api.sendMessage(ctx.chat!.id, pages[i], {
+        ...extra,
+        parse_mode: "HTML",
+        reply_markup: last && results.length
+          ? new InlineKeyboard().text("📎 دیدن پیوست‌ها", `c:files:${qid}`) : undefined,
+      });
+    }
+  });
+
   // دکمه‌ها فقط در گروه شورا و فقط برای قائم‌مقام یا جانشین
   c.callbackQuery(/^c:/, async (ctx, next) => {
     const allowed = [await getSetting(db, "deputy"), await getSetting(db, "backup")];
@@ -171,6 +204,7 @@ export function council(db: any, adminId: number) {
     await ctx.answerCallbackQuery();
     const q = await getQ(db, qid);
     if (q.status !== "pending" || !(await move(qid, "held", Date.now() + 48 * HOUR))) return;
+    await logEvent(db, qid, "تعلیق ۴۸ ساعته");
     await ctx.api.sendMessage(q.user_id,
       `⏸ سؤال ${code(qid)} به دلیل وجود اختلاف نظر، از استادان پرسیده می‌شود و پاسخ آن حداقل ۴۸ ساعت زمان می‌برد.`);
     await refresh(ctx.api, qid);
@@ -180,6 +214,7 @@ export function council(db: any, adminId: number) {
     const qid = Number(ctx.match![1]);
     await ctx.answerCallbackQuery();
     if (!(await move(qid, "closed"))) return;
+    await logEvent(db, qid, "جواب پیدا نشد و تیکت بسته شد");
     await ctx.api.sendMessage((await getQ(db, qid)).user_id, `سؤال ${code(qid)}: متأسفانه جواب پیدا نشد.`);
     await refresh(ctx.api, qid);
   });
@@ -196,6 +231,7 @@ export function council(db: any, adminId: number) {
 
   const reject = async (api: Api, qid: number, reason: string) => {
     if (!(await move(qid, "rejected"))) return;
+    await logEvent(db, qid, `رد شد: ${reason}`);
     await api.sendMessage((await getQ(db, qid)).user_id,
       `🔴 سؤال ${code(qid)} رد شد.\nدلیل: ${reason}\nنیم امتیاز به سهمیه‌ات برگشت.`);
     await refresh(api, qid);
@@ -227,6 +263,7 @@ export function council(db: any, adminId: number) {
     const qid = Number(ctx.match![1]);
     await db.prepare("UPDATE questions SET course = ? WHERE id = ?")
       .bind(COURSES[Number(ctx.match![2])], qid).run();
+    await logEvent(db, qid, `درس تغییر کرد: ${COURSES[Number(ctx.match![2])]}`);
     await ctx.answerCallbackQuery("درس عوض شد.");
     await refresh(ctx.api, qid);
   });
@@ -250,7 +287,7 @@ export function council(db: any, adminId: number) {
     await ctx.answerCallbackQuery();
     const q = await getQ(db, qid);
     await db.prepare("UPDATE users SET blocked = 1, state = NULL WHERE id = ?").bind(q.user_id).run();
-    await move(qid, "rejected");
+    if (await move(qid, "rejected")) await logEvent(db, qid, "رد و مسدود شد");
     await refresh(ctx.api, qid);
   });
 
@@ -278,26 +315,6 @@ export function council(db: any, adminId: number) {
     await delSetting(db, `answer:${msgId}`);
     await ctx.editMessageText(`📤 پاسخ ${code(qid)} ارسال شد.`);
     await refresh(ctx.api, qid);
-  });
-
-  c.callbackQuery(/^c:hist:(\d+)$/, async (ctx) => {
-    const qid = Number(ctx.match![1]);
-    const { results } = await db.prepare(
-      "SELECT kind, text, file_id, created_at FROM messages WHERE question_id = ? ORDER BY id DESC LIMIT 20"
-    ).bind(qid).all();
-    try {
-      for (const m of (results as any[]).reverse()) {
-        const who = m.kind.startsWith("answer") ? "پاسخ شورا" : m.kind.startsWith("opinion") ? "نظر پرسشگر" : "پرسشگر";
-        const time = new Intl.DateTimeFormat("fa-IR", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Tehran" }).format(m.created_at);
-        const head = `${code(qid)} | ${who} | ${time}\n${m.text ?? ""}`;
-        if (!m.file_id) await ctx.api.sendMessage(ctx.from.id, head.slice(0, 4000));
-        else if (m.kind.endsWith("photo")) await ctx.api.sendPhoto(ctx.from.id, m.file_id, { caption: head.slice(0, 1000) });
-        else await ctx.api.sendVoice(ctx.from.id, m.file_id, { caption: head.slice(0, 1000) });
-      }
-      await ctx.answerCallbackQuery("در چت خصوصی ربات فرستاده شد.");
-    } catch {
-      await ctx.answerCallbackQuery({ text: "اول در چت خصوصی ربات /start بزن.", show_alert: true });
-    }
   });
 
   c.callbackQuery(/^c:dup:(\d+)$/, async (ctx) => {
@@ -383,6 +400,7 @@ export function council(db: any, adminId: number) {
       "UPDATE questions SET status = 'need_info', deadline = ? WHERE id = ? AND status = 'pending'"
     ).bind(Date.now() + 48 * HOUR, qid).run();
     if (!r.meta.changes) return ctx.reply("این سؤال دیگر در انتظار پاسخ نیست.");
+    await logEvent(db, qid, m.text, "clarify");
     await ctx.api.sendMessage(q.user_id, `❓ شورا درباره‌ی سؤال ${code(qid)} توضیح خواسته:\n\n${m.text}`, {
       reply_markup: new InlineKeyboard().text("✍️ ارسال توضیح", `info:${qid}`),
     });

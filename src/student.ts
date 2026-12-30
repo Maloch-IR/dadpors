@@ -1,8 +1,9 @@
-import { Composer, Context } from "grammy";
+import { Composer, Context, InlineKeyboard } from "grammy";
 import {
   COURSES, MENU, mainMenu, termKb, typeKb, courseKb,
   doneKb, opinionKb, publishKb, previewKb,
 } from "./keyboards";
+import { historyPages, logEvent } from "./history";
 
 const MAX_PARTS = 10;
 
@@ -112,10 +113,13 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
     const { results } = await db.prepare(
       "SELECT id, course, status FROM questions WHERE user_id = ? ORDER BY id DESC LIMIT 10"
     ).bind(ctx.from!.id).all();
+    const kb = new InlineKeyboard();
+    results.forEach((q: any) => kb.text(`🧵 سیر Q-${q.id + 1000}`, `myhist:${q.id}`).row());
     await ctx.reply(
       results.length
         ? results.map((q: any) => `Q-${q.id + 1000} | ${q.course} | ${STATUS[q.status]}`).join("\n")
         : "هنوز سؤالی نفرستاده‌ای.",
+      { reply_markup: kb },
     );
   });
 
@@ -132,6 +136,15 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
       "«پرسش جدید» را بزن و مراحل را دنبال کن. سؤال می‌تواند متن، عکس یا ویس باشد.\n" +
       "پاسخ‌ها آموزشی است و مشاوره‌ی حقوقی نیست.",
     );
+  });
+
+  c.callbackQuery(/^myhist:(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const q = await db.prepare("SELECT id, status FROM questions WHERE id = ? AND user_id = ?")
+      .bind(Number(ctx.match![1]), ctx.from.id).first();
+    if (!q) return;
+    for (const page of await historyPages(db, q.id, STATUS[q.status]))
+      await ctx.reply(page, { parse_mode: "HTML" });
   });
 
   c.callbackQuery("cancel", async (ctx) => {
@@ -268,6 +281,7 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
     await ctx.answerCallbackQuery();
     if (ctx.match![1] === "ok") {
       await db.prepare("UPDATE questions SET status = 'closed' WHERE id = ?").bind(qid).run();
+      await logEvent(db, qid, "پرسشگر جوابش را گرفت و تیکت بسته شد");
       await onChange(qid);
       return ctx.reply("خوشحالیم که کمک کرد ✅ تیکت بسته شد.");
     }
