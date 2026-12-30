@@ -9,7 +9,8 @@ const MAX_PARTS = 10;
 
 type Part = { kind: "text" | "photo" | "voice"; text: string | null; file_id: string | null };
 type Draft = {
-  step: "type" | "course" | "question" | "opinion" | "publish" | "preview";
+  step: "type" | "course" | "question" | "opinion" | "publish" | "preview" | "info";
+  qid?: number;
   type?: "lesson" | "study";
   course?: string;
   parts: Part[];
@@ -20,6 +21,7 @@ type Draft = {
 const STATUS: Record<string, string> = {
   pending: "🟡 در انتظار پاسخ",
   held: "⏸ تعلیق",
+  need_info: "❓ منتظر توضیح تو",
   answered: "🟢 پاسخ داده شد",
   rejected: "🔴 رد شد",
   closed: "⚪️ بسته",
@@ -30,7 +32,7 @@ const monthKey = (ms: number) =>
     year: "numeric", month: "numeric", timeZone: "Asia/Tehran",
   }).format(ms);
 
-export function student(db: any) {
+export function student(db: any, onSubmit: (qid: number) => Promise<void>) {
   const c = new Composer<Context>();
 
   const getUser = (id: number) =>
@@ -233,6 +235,18 @@ export function student(db: any) {
       ).bind(q.id, id, kind, p.text, p.file_id, now),
     ));
     await ctx.editMessageText(`✅ سؤالت ثبت شد.\nکد پیگیری: Q-${q.id + 1000}`);
+    await onSubmit(q.id);
+  });
+
+  c.callbackQuery(/^info:(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const qid = Number(ctx.match![1]);
+    const q = await db.prepare(
+      "SELECT id FROM questions WHERE id = ? AND user_id = ? AND status = 'need_info'"
+    ).bind(qid, ctx.from.id).first();
+    if (!q) return;
+    await setDraft(ctx.from.id, { step: "info", qid, parts: [] });
+    await ctx.reply("توضیحت را در یک پیام بفرست (متن، عکس یا ویس).");
   });
 
   c.on(["message:text", "message:photo", "message:voice"], async (ctx) => {
@@ -256,6 +270,19 @@ export function student(db: any) {
         r.meta.changes ? "دریافت شد. اگر چیز دیگری نداری:" : `حداکثر ${MAX_PARTS} پیام.`,
         { reply_markup: doneKb() },
       );
+    } else if (d?.step === "info") {
+      await setDraft(id, null);
+      const now = Date.now();
+      const r = await db.prepare(
+        "UPDATE questions SET status = 'pending', deadline = ? WHERE id = ? AND status = 'need_info'"
+      ).bind(now + 12 * 3600000, d.qid).run();
+      if (!r.meta.changes) return;
+      await db.prepare(
+        "INSERT INTO messages (question_id, sender_id, kind, text, file_id, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+      ).bind(d.qid, id, part.kind, part.text, part.file_id, now).run();
+      await ctx.reply("توضیحت برای شورا فرستاده شد ✅");
+      // کارت تازه با توضیح جدید
+      await onSubmit(d.qid!);
     } else if (d?.step === "opinion") {
       d.opinion = part;
       d.step = "publish";
