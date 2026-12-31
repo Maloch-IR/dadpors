@@ -6,6 +6,20 @@ import {
 import { historyPages, logEvent } from "./history";
 import { mustJoin, offerPublish } from "./channel";
 
+const HELP = [
+  "📖 آموزش دادپرس",
+  "",
+  "۱) قبل از پرسیدن، کانال پاسخ‌ها را بگرد. شاید جوابت آنجا باشد.",
+  "۲) «❓ پرسش جدید» ← نوع ← درس ← سؤال (متن، عکس یا ویس) ← «تمام شد»",
+  "۳) نظر خودت را بنویس یا «نظری ندارم» بزن، بعد اجازه‌ی انتشار را مشخص کن و «ارسال» را بزن.",
+  "۴) پاسخ معمولاً تا ۱۲ ساعت می‌رسد. در صورت اختلاف نظر، حداقل ۴۸ ساعت طول می‌کشد.",
+  "۵) زیر پاسخ: «جوابم را گرفتم» یا «سؤال تکمیلی». بعد از ۴۸ ساعت بی‌واکنشی، تیکت بسته می‌شود.",
+  "",
+  "🎟 سهمیه ماهانه است. سؤال ردشده یا تکراری نیم امتیاز حساب می‌شود.",
+  "📂 سیر هر سؤال در «سؤال‌های من» است.",
+  "پاسخ‌ها آموزشی است و مشاوره‌ی حقوقی نیست.",
+].join("\n");
+
 const MAX_PARTS = 10;
 
 type Part = { kind: "text" | "photo" | "voice"; text: string | null; file_id: string | null };
@@ -51,12 +65,14 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
   // سؤال ردشده نیم امتیاز حساب می‌شود
   const used = async (id: number) => {
     const { results } = await db
-      .prepare("SELECT status, created_at FROM questions WHERE user_id = ? AND created_at > ?")
+      .prepare(
+        "SELECT q.status, q.created_at, s.value AS dup FROM questions q " +
+        "LEFT JOIN settings s ON s.key = 'dup:' || q.id WHERE q.user_id = ? AND q.created_at > ?")
       .bind(id, Date.now() - 32 * 86400000).all();
     const now = monthKey(Date.now());
     return results
       .filter((q: any) => monthKey(q.created_at) === now)
-      .reduce((s: number, q: any) => s + (q.status === "rejected" ? 0.5 : 1), 0);
+      .reduce((s: number, q: any) => s + (q.status === "rejected" || q.dup ? 0.5 : 1), 0);
   };
 
   const setting = async (key: string): Promise<string | null> =>
@@ -85,14 +101,53 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
     await next();
   });
 
+  // بررسی‌های پیش از پرسش؛ اگر مجاز نباشد خودش پیام می‌دهد
+  const canAsk = async (ctx: Context) => {
+    const id = ctx.from!.id;
+    const off = await setting("bot_off");
+    if (off) return void (await ctx.reply(off));
+    if ((await used(id)) + 1 > (await limitOf(id))) return void (await ctx.reply("سهمیه‌ی این ماه تمام شده است."));
+    const link = await mustJoin(db, ctx.api, id);
+    if (link) return void (await askJoin(ctx, link));
+    return true;
+  };
+  const askType = async (ctx: Context) => {
+    await setDraft(ctx.from!.id, { step: "type", parts: [] });
+    await ctx.reply("نوع پرسش را انتخاب کن:", { reply_markup: typeKb() });
+  };
+  const startAsk = async (ctx: Context) => {
+    if (!(await getUser(ctx.from!.id)).term)
+      return ctx.reply("اول ترمت را انتخاب کن:", { reply_markup: termKb() });
+    await setDraft(ctx.from!.id, null);
+    if (!(await canAsk(ctx))) return;
+    const channel = await setting("pub_channel");
+    if (!channel) return askType(ctx);
+    await ctx.reply("🔎 اول کانال پاسخ‌ها را بگرد، شاید جواب سؤالت آنجا باشد. جست‌وجو با هشتگ درس یا کلمه‌ی کلیدی.", {
+      reply_markup: new InlineKeyboard()
+        .url("📚 کانال پاسخ‌ها", `https://t.me/${channel.slice(1)}`).row()
+        .text("نبود، می‌پرسم ➡️", "goask"),
+    });
+  };
+
+  c.callbackQuery("goask", async (ctx) => {
+    await ctx.answerCallbackQuery();
+    if (await canAsk(ctx)) await askType(ctx);
+  });
+
+  c.command("help", async (ctx) => {
+    await setDraft(ctx.from!.id, null);
+    await ctx.reply(HELP, { reply_markup: mainMenu });
+  });
+
   c.command("start", async (ctx) => {
     await setDraft(ctx.from!.id, null);
     await ctx.reply(
-      "سلام! به دادپرس خوش آمدی ⚖️\n\nسؤال‌ها و آیدی تلگرام شما برای پیگیری ذخیره می‌شود.",
+      "سلام! به دادپرس خوش آمدی ⚖️\n\nسؤال‌ها و آیدی تلگرام شما برای پیگیری ذخیره می‌شود.\n\n📖 آموزش کامل ربات: /help",
       { reply_markup: mainMenu },
     );
     if (!(await getUser(ctx.from!.id)).term)
       await ctx.reply("ترم چندی؟", { reply_markup: termKb() });
+    else if (ctx.match === "ask") await startAsk(ctx);
   });
 
   c.callbackQuery(/^term:([1-8])$/, async (ctx) => {
@@ -102,19 +157,7 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
     await ctx.editMessageText("ثبت شد ✅ از منوی پایین استفاده کن.");
   });
 
-  c.hears(MENU.ask, async (ctx) => {
-    const id = ctx.from!.id;
-    if (!(await getUser(id)).term)
-      return ctx.reply("اول ترمت را انتخاب کن:", { reply_markup: termKb() });
-    const off = await setting("bot_off");
-    if (off) return ctx.reply(off);
-    if ((await used(id)) + 1 > (await limitOf(id)))
-      return ctx.reply("سهمیه‌ی این ماه تمام شده است.");
-    const link = await mustJoin(db, ctx.api, id);
-    if (link) return askJoin(ctx, link);
-    await setDraft(id, { step: "type", parts: [] });
-    await ctx.reply("نوع پرسش را انتخاب کن:", { reply_markup: typeKb() });
-  });
+  c.hears(MENU.ask, startAsk);
 
   c.hears(MENU.mine, async (ctx) => {
     await setDraft(ctx.from!.id, null);
@@ -140,10 +183,7 @@ export function student(db: any, onSubmit: (qid: number) => Promise<void>, onCha
 
   c.hears(MENU.help, async (ctx) => {
     await setDraft(ctx.from!.id, null);
-    await ctx.reply(
-      "«پرسش جدید» را بزن و مراحل را دنبال کن. سؤال می‌تواند متن، عکس یا ویس باشد.\n" +
-      "پاسخ‌ها آموزشی است و مشاوره‌ی حقوقی نیست.",
-    );
+    await ctx.reply(HELP);
   });
 
   c.callbackQuery(/^myhist:(\d+)$/, async (ctx) => {

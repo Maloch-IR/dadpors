@@ -1,7 +1,7 @@
 import { Api, Composer, Context, InlineKeyboard } from "grammy";
 import { COURSES } from "./keyboards";
 import { historyPages, logEvent } from "./history";
-import { publish } from "./channel";
+import { publish, preview, getPost, getDraft, saveDraft } from "./channel";
 
 export const HOUR = 3600000;
 export const code = (id: number) => `Q-${id + 1000}`;
@@ -337,10 +337,16 @@ export function council(db: any, adminId: number) {
 
   c.callbackQuery(/^c:dupok:(\d+):(\d+)$/, async (ctx) => {
     const qid = Number(ctx.match![1]);
-    const list = await answersOf(Number(ctx.match![2]));
+    const old = Number(ctx.match![2]);
+    const post = await getPost(db, old);
+    const list = post
+      ? [{ kind: "answer:text", text: `پاسخ در کانال: ${post.link}`, file_id: null }]
+      : await answersOf(old);
     await ctx.answerCallbackQuery();
     const q = await getQ(db, qid);
     if (!(await move(qid, "answered"))) return ctx.editMessageText("این سؤال دیگر باز نیست.");
+    await setSetting(db, `dup:${qid}`, String(old)); // نیم امتیاز
+    await logEvent(db, qid, `تکراری؛ مشابه ${code(old)}`);
     await ctx.api.sendMessage(q.user_id, `🟢 پاسخ سؤال ${code(qid)} (مشابه آن قبلاً پرسیده شده)`);
     await sendAnswers(ctx.api, q.user_id, list);
     await ctx.api.sendMessage(q.user_id, "پاسخ آموزشی است و مشاوره‌ی حقوقی نیست.", { reply_markup: askerKb(qid) });
@@ -353,8 +359,26 @@ export function council(db: any, adminId: number) {
 
   c.callbackQuery(/^c:pub:(\d+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
-    const ok = await publish(db, ctx.api, Number(ctx.match![1]));
-    await ctx.editMessageText(ok ? "📢 در کانال منتشر شد." : "قبلاً منتشر شده یا کانال تنظیم نشده است.");
+    const result = await publish(db, ctx.api, Number(ctx.match![1]), ctx.me.username!);
+    // اگر متن ناقص بود، پیش‌نمایش و دکمه‌ها بمانند
+    if (/منتشر شد|ویرایش شد/.test(result)) await ctx.editMessageText(result);
+    else await ctx.reply(result);
+  });
+
+  c.callbackQuery(/^c:p([qas]):(\d+)$/, async (ctx) => {
+    const [, field, id] = ctx.match as RegExpMatchArray;
+    await ctx.answerCallbackQuery();
+    const what = { q: "متن تازه‌ی پرسش", a: "متن تازه‌ی پاسخ", s: "منبع (برای حذف منبع، یک خط تیره - بفرست)" }[field as "q" | "a" | "s"];
+    await prompt(ctx, `p${field}`, Number(id), `${what} برای ${code(Number(id))} را بنویس.`);
+  });
+
+  // اصلاح پست منتشرشده: /edit Q-1001
+  c.command("edit", async (ctx) => {
+    const allowed = [await getSetting(db, "deputy"), await getSetting(db, "backup")];
+    if (String(ctx.chat.id) !== (await getSetting(db, "group_id")) || !allowed.includes(String(ctx.from?.id))) return;
+    const qid = Number(ctx.match.replace(/\D/g, "")) - 1000;
+    if (!(await getPost(db, qid))) return ctx.reply("پستی با این کد پیدا نشد. مثال: /edit Q-1001");
+    await preview(db, ctx.api, qid);
   });
 
   c.callbackQuery("c:discard", async (ctx) => {
@@ -394,12 +418,22 @@ export function council(db: any, adminId: number) {
     if (action === "reject") return reject(ctx.api, qid, m.text);
     if (action === "dup") {
       const old = Number(m.text.replace(/\D/g, "")) - 1000;
+      const post = await getPost(db, old);
       const list = await answersOf(old);
-      if (!list.length) return ctx.reply("برای این کد پاسخی پیدا نشد. دوباره «تکراری» را بزن.");
-      await sendAnswers(ctx.api, ctx.chat.id, list);
+      if (!post && !list.length) return ctx.reply("برای این کد پاسخی پیدا نشد. دوباره «تکراری» را بزن.");
+      if (post) await ctx.reply(`پست مربوط: ${post.link}`);
+      else await sendAnswers(ctx.api, ctx.chat.id, list);
       return ctx.reply(`همین پاسخ برای ${code(qid)} ارسال شود؟`, {
         reply_markup: new InlineKeyboard().text("📤 ارسال", `c:dupok:${qid}:${old}`).text("❌ انصراف", "c:discard"),
       });
+    }
+
+    if (action === "pq" || action === "pa" || action === "ps") {
+      const d = await getDraft(db, qid);
+      const value = m.text.trim();
+      d[action === "pq" ? "q" : action === "pa" ? "a" : "source"] = action === "ps" && value === "-" ? "" : value;
+      await saveDraft(db, qid, d);
+      return preview(db, ctx.api, qid);
     }
 
     const q = await getQ(db, qid);
