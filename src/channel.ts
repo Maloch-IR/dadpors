@@ -31,7 +31,6 @@ const postText = (course: string, qid: number, d: Draft) =>
     `<b>❓ پرسش</b>\n${esc(d.q || "— (بنویسید)")}`,
     `<b>✅ پاسخ</b>\n${esc(d.a || "— (بنویسید)")}`,
     ...(d.source ? [`📎 <b>منبع:</b> ${esc(d.source)}`] : []),
-    "<i>پاسخ آموزشی است و مشاوره‌ی حقوقی نیست.</i>",
   ].join("\n\n");
 
 export async function preview(db: any, api: Api, qid: number) {

@@ -303,7 +303,7 @@ export function council(db: any, adminId: number) {
     if (!(await move(qid, "answered"))) return ctx.editMessageText("این سؤال دیگر باز نیست.");
     try {
       await ctx.api.sendMessage(q.user_id,
-        `🟢 پاسخ سؤال ${code(qid)}\n(پاسخ آموزشی است و مشاوره‌ی حقوقی نیست.)`);
+        `🟢 پاسخ سؤال ${code(qid)}`);
       await ctx.api.copyMessage(q.user_id, ctx.chat!.id, msgId, { reply_markup: askerKb(qid) });
     } catch (e) {
       // اگر ارسال نشد، سؤال دوباره باز شود
@@ -349,7 +349,7 @@ export function council(db: any, adminId: number) {
     await logEvent(db, qid, `تکراری؛ مشابه ${code(old)}`);
     await ctx.api.sendMessage(q.user_id, `🟢 پاسخ سؤال ${code(qid)} (مشابه آن قبلاً پرسیده شده)`);
     await sendAnswers(ctx.api, q.user_id, list);
-    await ctx.api.sendMessage(q.user_id, "پاسخ آموزشی است و مشاوره‌ی حقوقی نیست.", { reply_markup: askerKb(qid) });
+    await ctx.api.sendMessage(q.user_id, "اگر سؤال دیگری داری، از دکمه‌ها استفاده کن.", { reply_markup: askerKb(qid) });
     await db.batch(list.map((m) =>
       db.prepare("INSERT INTO messages (question_id, sender_id, kind, text, file_id, created_at) VALUES (?, ?, ?, ?, ?, ?)")
         .bind(qid, ctx.from.id, m.kind, m.text, m.file_id, Date.now())));
