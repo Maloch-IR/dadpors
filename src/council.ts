@@ -1,6 +1,7 @@
 import { Api, Composer, Context, InlineKeyboard } from "grammy";
 import { COURSES } from "./keyboards";
 import { historyPages, logEvent } from "./history";
+import { permsOf, removeMember, dropRole, Perm } from "./roles";
 import { publish, preview, getPost, getDraft, saveDraft } from "./channel";
 
 export const HOUR = 3600000;
@@ -102,6 +103,7 @@ const askerKb = (qid: number) =>
 
 export function council(db: any, adminId: number) {
   const c = new Composer<Context>();
+  const can = async (id: number | undefined, p: Perm) => (await permsOf(db, id, adminId)).includes(p);
 
   const refresh = (api: Api, qid: number) => refreshCard(db, api, qid);
 
@@ -115,30 +117,43 @@ export function council(db: any, adminId: number) {
   };
 
   c.command("setgroup", async (ctx) => {
-    if (ctx.from?.id !== adminId) return;
+    if (!(await can(ctx.from?.id, "settings"))) return;
     await setSetting(db, "group_id", String(ctx.chat.id));
     await ctx.reply("این گروه به‌عنوان شورا ثبت شد ✅");
   });
 
   c.command(["setdeputy", "setbackup"], async (ctx) => {
-    if (ctx.from?.id !== adminId) return;
+    if (!(await can(ctx.from?.id, "council"))) return;
     const target = ctx.message?.reply_to_message?.from;
     if (!target || target.is_bot) return ctx.reply("این دستور را روی پیام همان عضو ریپلای کن.");
     const role = ctx.message!.text!.startsWith("/setdeputy") ? "deputy" : "backup";
+    // یک نفر هم‌زمان قائم‌مقام و جانشین نباشد
+    const other = role === "deputy" ? "backup" : "deputy";
+    if ((await getSetting(db, other)) === String(target.id)) await delSetting(db, other);
+    await db.prepare("INSERT OR IGNORE INTO council (user_id, role) VALUES (?, ?)").bind(target.id, target.first_name).run();
     await setSetting(db, role, String(target.id));
     await ctx.reply(`${target.first_name} ${role === "deputy" ? "قائم‌مقام" : "جانشین"} شد ✅`);
   });
 
+  c.command(["removedeputy", "removebackup"], async (ctx) => {
+    if (!(await can(ctx.from?.id, "council"))) return;
+    const role = ctx.message!.text!.startsWith("/removedeputy") ? "deputy" : "backup";
+    const id = await getSetting(db, role);
+    if (!id) return ctx.reply("کسی این سمت را ندارد.");
+    const note = await dropRole(db, Number(id));
+    await ctx.reply(`سمت ${role === "deputy" ? "قائم‌مقام" : "جانشین"} برداشته شد. ${note}`);
+  });
+
   c.command(["addmember", "delmember"], async (ctx) => {
-    if (ctx.from?.id !== adminId) return;
+    if (!(await can(ctx.from?.id, "council"))) return;
     const t = ctx.message?.reply_to_message?.from;
     if (!t || t.is_bot) return ctx.reply("این دستور را روی پیام همان عضو ریپلای کن.");
     if (ctx.message!.text!.startsWith("/addmember")) {
       await db.prepare("INSERT OR REPLACE INTO council (user_id, role) VALUES (?, ?)").bind(t.id, t.first_name).run();
       await ctx.reply(`${t.first_name} عضو شورا شد ✅`);
     } else {
-      await db.prepare("DELETE FROM council WHERE user_id = ?").bind(t.id).run();
-      await ctx.reply(`${t.first_name} از شورا حذف شد.`);
+      const note = await removeMember(db, t.id);
+      await ctx.reply(`${t.first_name} از شورا حذف شد. ${note}`);
     }
   });
 

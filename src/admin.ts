@@ -1,42 +1,70 @@
 import { Composer, Context, InlineKeyboard, InputFile } from "grammy";
 import { MENU } from "./keyboards";
 import { code, getSetting, setSetting } from "./council";
+import { ALL, PERMS, Perm, permsOf, getAdmin, saveAdmin, removeAdmin, removeMember, dropRole } from "./roles";
 
 const PAGE = 8;
-const home = () =>
-  new InlineKeyboard()
-    .text("📊 آمار", "a:stats").text("👥 کاربران", "a:users:0").row()
-    .text("⛔ بلاک‌شده‌ها", "a:blocked:0").text("🎓 شورا", "a:council").row()
-    .text("📚 سقف ماهانه", "a:ask:limit").text("✉️ پیام همگانی", "a:ask:cast").row()
-    .text("💾 خروجی", "a:export").text("🔌 روشن / خاموش", "a:power").row()
-    .text("📢 کانال و جوین اجباری", "a:channels");
+const BUTTONS: [string, string, Perm][] = [
+  ["📊 آمار", "a:stats", "stats"], ["👥 کاربران", "a:users:0", "users"],
+  ["⛔ بلاک‌شده‌ها", "a:blocked:0", "users"], ["🎓 شورا", "a:council", "council"],
+  ["📚 سقف ماهانه", "a:ask:limit", "settings"], ["🔌 روشن / خاموش", "a:power", "settings"],
+  ["📢 کانال و جوین", "a:channels", "settings"], ["✉️ پیام همگانی", "a:ask:cast", "cast"],
+  ["💾 خروجی", "a:export", "export"], ["👮 ادمین‌ها", "a:admins", "admins"],
+];
+// فقط دکمه‌های مجاز نشان داده می‌شوند
+const home = (perms: Perm[]) => {
+  const kb = new InlineKeyboard();
+  BUTTONS.filter((b) => perms.includes(b[2])).forEach(([text, data], i) => {
+    kb.text(text, data);
+    if (i % 2 === 1) kb.row();
+  });
+  return kb;
+};
+
+// هر دکمه کدام دسترسی را لازم دارد
+const needs = (data: string): Perm | null => {
+  const [, what, arg] = data.split(":");
+  if (what === "home") return null;
+  if (what === "ask")
+    return arg === "cast" ? "cast" : arg === "find" ? "users" : arg === "newadmin" ? "admins" : "settings";
+  if (what === "stats") return "stats";
+  if (["users", "blocked", "user", "block", "bonus"].includes(what)) return "users";
+  if (["council", "mem", "role", "del", "delok"].includes(what)) return "council";
+  if (["power", "on", "channels", "join"].includes(what)) return "settings";
+  if (what === "cast") return "cast";
+  if (what === "export") return "export";
+  return "admins";
+};
 const back = () => new InlineKeyboard().text("↩️ پنل", "a:home");
 
 export function admin(db: any, adminId: number) {
   const c = new Composer<Context>();
-  const only = c.filter((ctx) => ctx.from?.id === adminId);
+  const only = c.filter(async (ctx) => (await permsOf(db, ctx.from?.id, adminId)).length > 0);
 
   const all = async (sql: string, ...a: any[]) =>
     (await db.prepare(sql).bind(...a).all()).results as any[];
   const one = (sql: string, ...a: any[]) => db.prepare(sql).bind(...a).first();
-  const wait = (v: string) => setSetting(db, "admin_wait", v);
+  const wait = (ctx: Context, v: string) => setSetting(db, `admin_wait:${ctx.from!.id}`, v);
   const show = async (ctx: Context, text: string, kb = back()) => {
     await ctx.editMessageText(text.slice(0, 4000), { reply_markup: kb }).catch(() => {});
   };
 
   only.command("admin", async (ctx) => {
-    await wait("");
-    await ctx.reply("پنل مدیر:", { reply_markup: home() });
+    await wait(ctx, "");
+    await ctx.reply("پنل مدیر:", { reply_markup: home(await permsOf(db, ctx.from!.id, adminId)) });
   });
 
   only.callbackQuery(/^a:/, async (ctx, next) => {
+    const need = needs(ctx.callbackQuery.data);
+    if (need && !(await permsOf(db, ctx.from.id, adminId)).includes(need))
+      return ctx.answerCallbackQuery({ text: "به این بخش دسترسی نداری.", show_alert: true });
     await ctx.answerCallbackQuery();
     await next();
   });
 
   only.callbackQuery("a:home", async (ctx) => {
-    await wait("");
-    await show(ctx, "پنل مدیر:", home());
+    await wait(ctx, "");
+    await show(ctx, "پنل مدیر:", home(await permsOf(db, ctx.from.id, adminId)));
   });
 
   only.callbackQuery("a:stats", async (ctx) => {
@@ -98,6 +126,8 @@ export function admin(db: any, adminId: number) {
 
   only.callbackQuery(/^a:block:(\d+):([01])$/, async (ctx) => {
     const id = Number(ctx.match![1]);
+    // مالک و ادمین‌ها بلاک نمی‌شوند
+    if (ctx.match![2] === "1" && (await permsOf(db, id, adminId)).length) return;
     await db.prepare("UPDATE users SET blocked = ?, state = NULL WHERE id = ?").bind(Number(ctx.match![2]), id).run();
     await show(ctx, ...(await userView(id)));
   });
@@ -109,24 +139,97 @@ export function admin(db: any, adminId: number) {
     await show(ctx, ...(await userView(id)));
   });
 
-  const councilView = async (): Promise<[string, InlineKeyboard]> => {
+  const councilView = async (note = ""): Promise<[string, InlineKeyboard]> => {
     const deputy = await getSetting(db, "deputy");
     const backup = await getSetting(db, "backup");
     const kb = new InlineKeyboard();
     const lines = (await all("SELECT user_id, role AS name FROM council")).map((m) => {
-      kb.text(`❌ حذف ${m.name}`, `a:del:${m.user_id}`).row();
       const role = String(m.user_id) === deputy ? " (قائم‌مقام)" : String(m.user_id) === backup ? " (جانشین)" : "";
+      kb.text(`${m.name}${role}`, `a:mem:${m.user_id}`).row();
       return `• ${m.name}${role}`;
     });
     kb.text("↩️ پنل", "a:home");
-    return [[...lines, "", "افزودن و تعیین نقش: در گروه روی پیام عضو ریپلای کن:", "/addmember /setdeputy /setbackup"].join("\n"), kb];
+    return [[note, ...lines, "", "برای مدیریت، روی اسم عضو بزن.", "افزودن: در گروه روی پیامش ریپلای کن و /addmember بزن."].join("\n").trim(), kb];
+  };
+  const memberView = async (id: number): Promise<[string, InlineKeyboard]> => {
+    const m = await one("SELECT role AS name FROM council WHERE user_id = ?", id);
+    if (!m) return councilView();
+    const deputy = (await getSetting(db, "deputy")) === String(id);
+    const backup = (await getSetting(db, "backup")) === String(id);
+    const kb = new InlineKeyboard();
+    if (!deputy) kb.text("⭐ قائم‌مقام شود", `a:role:${id}:deputy`).row();
+    if (!backup && !deputy) kb.text("🔄 جانشین شود", `a:role:${id}:backup`).row();
+    if (deputy || backup) kb.text("➖ برداشتن سمت (عضو بماند)", `a:role:${id}:none`).row();
+    kb.text("❌ حذف از شورا", `a:del:${id}`).row().text("↩️ شورا", "a:council");
+    return [`${m.name}\nسمت: ${deputy ? "قائم‌مقام" : backup ? "جانشین" : "عضو"}`, kb];
   };
   only.callbackQuery("a:council", async (ctx) => show(ctx, ...(await councilView())));
+  only.callbackQuery(/^a:mem:(\d+)$/, async (ctx) => show(ctx, ...(await memberView(Number(ctx.match![1])))));
+  only.callbackQuery(/^a:role:(\d+):(deputy|backup|none)$/, async (ctx) => {
+    const id = Number(ctx.match![1]), role = ctx.match![2];
+    let note = "";
+    if (role === "none") note = await dropRole(db, id);
+    else {
+      const other = role === "deputy" ? "backup" : "deputy";
+      if ((await getSetting(db, other)) === String(id))
+        await db.prepare("DELETE FROM settings WHERE key = ?").bind(other).run();
+      await setSetting(db, role, String(id));
+    }
+    await show(ctx, ...(await councilView(note)));
+  });
+  // حذف با تأیید دوباره
   only.callbackQuery(/^a:del:(\d+)$/, async (ctx) => {
     const id = ctx.match![1];
-    await db.prepare("DELETE FROM council WHERE user_id = ?").bind(Number(id)).run();
-    await db.prepare("DELETE FROM settings WHERE key IN ('deputy','backup') AND value = ?").bind(id).run();
-    await show(ctx, ...(await councilView()));
+    await show(ctx, "این عضو از شورا حذف شود؟ (از گروه تلگرام باید دستی حذفش کنی)",
+      new InlineKeyboard().text("بله، حذف شود", `a:delok:${id}`).text("↩️ نه", `a:mem:${id}`));
+  });
+  only.callbackQuery(/^a:delok:(\d+)$/, async (ctx) => {
+    const note = await removeMember(db, Number(ctx.match![1]));
+    await show(ctx, ...(await councilView(note || "حذف شد ✅")));
+  });
+
+  // مدیریت ادمین‌ها
+  const adminsView = async (): Promise<[string, InlineKeyboard]> => {
+    const rows = await all("SELECT key, value FROM settings WHERE key LIKE 'admin:%'");
+    const kb = new InlineKeyboard();
+    rows.forEach((r) => kb.text(JSON.parse(r.value).name, `a:adm:${r.key.slice(6)}`).row());
+    kb.text("➕ افزودن ادمین", "a:ask:newadmin").row().text("↩️ پنل", "a:home");
+    return [rows.length ? "ادمین‌ها:" : "هنوز ادمینی اضافه نشده است.", kb];
+  };
+  const adminView = async (id: number): Promise<[string, InlineKeyboard]> => {
+    const a = await getAdmin(db, id);
+    if (!a) return adminsView();
+    const kb = new InlineKeyboard();
+    ALL.forEach((p) => kb.text(`${a.perms.includes(p) ? "✅" : "⬜️"} ${PERMS[p]}`, `a:perm:${id}:${p}`).row());
+    kb.text("🔓 دسترسی کامل", `a:perm:${id}:full`).row()
+      .text("❌ حذف ادمین", `a:admdel:${id}`).text("↩️ ادمین‌ها", "a:admins");
+    return [`${a.name} (${id})\nدسترسی‌ها را روشن یا خاموش کن:`, kb];
+  };
+  // کسی نمی‌تواند خودش یا مالک را تغییر دهد
+  const locked = (ctx: Context, id: number) => id === adminId || id === ctx.from!.id;
+
+  only.callbackQuery("a:admins", async (ctx) => show(ctx, ...(await adminsView())));
+  only.callbackQuery(/^a:adm:(\d+)$/, async (ctx) => show(ctx, ...(await adminView(Number(ctx.match![1])))));
+  only.callbackQuery(/^a:perm:(\d+):(\w+)$/, async (ctx) => {
+    const id = Number(ctx.match![1]), p = ctx.match![2] as Perm | "full";
+    const a = await getAdmin(db, id);
+    if (!a || locked(ctx, id)) return;
+    // هیچ‌کس دسترسی‌ای را که خودش ندارد نمی‌دهد و نمی‌گیرد
+    const mine = await permsOf(db, ctx.from.id, adminId);
+    if (p === "full") a.perms = [...new Set([...a.perms, ...mine])];
+    else if (mine.includes(p)) a.perms = a.perms.includes(p) ? a.perms.filter((x) => x !== p) : [...a.perms, p];
+    await saveAdmin(db, id, a);
+    await show(ctx, ...(await adminView(id)));
+  });
+  only.callbackQuery(/^a:admdel:(\d+)$/, async (ctx) => {
+    const id = ctx.match![1];
+    await show(ctx, "این ادمین حذف شود؟",
+      new InlineKeyboard().text("بله، حذف شود", `a:admdelok:${id}`).text("↩️ نه", `a:adm:${id}`));
+  });
+  only.callbackQuery(/^a:admdelok:(\d+)$/, async (ctx) => {
+    const id = Number(ctx.match![1]);
+    if (!locked(ctx, id)) await removeAdmin(db, id);
+    await show(ctx, ...(await adminsView()));
   });
 
   const channelView = async (): Promise<[string, InlineKeyboard]> => {
@@ -150,9 +253,9 @@ export function admin(db: any, adminId: number) {
     await show(ctx, ...(await channelView()));
   });
 
-  only.callbackQuery(/^a:ask:(limit|cast|find|off|pubch|joinch|joinfrom)$/, async (ctx) => {
+  only.callbackQuery(/^a:ask:(limit|cast|find|off|pubch|joinch|joinfrom|newadmin)$/, async (ctx) => {
     const what = ctx.match![1];
-    await wait(what);
+    await wait(ctx, what);
     const limit = (await getSetting(db, "limit")) ?? "10";
     await show(ctx, {
       limit: `سقف فعلی: ${limit}. عدد جدید را بفرست.`,
@@ -161,6 +264,7 @@ export function admin(db: any, adminId: number) {
       pubch: "یوزرنیم کانال انتشار را بفرست (مثلاً @mychannel). ربات باید ادمین آن باشد.",
       joinch: "یوزرنیم کانال جوین اجباری را بفرست (مثلاً @mychannel). ربات باید ادمین آن باشد.",
       joinfrom: "از سؤال چندمِ هر کاربر عضویت اجباری شود؟ (۱ یعنی از اولین سؤال)",
+      newadmin: "آیدی عددی یا یوزرنیم ادمین تازه را بفرست. باید قبلاً ربات را /start کرده باشد.",
       off: "متنی را که هنگام خاموشی به دانشجو نشان داده شود بفرست.",
     }[what]!);
   });
@@ -179,7 +283,7 @@ export function admin(db: any, adminId: number) {
 
   only.callbackQuery(/^a:cast:(\d+)$/, async (ctx) => {
     if (await getSetting(db, "cast")) return show(ctx, "یک پیام همگانی هنوز در حال ارسال است.");
-    await setSetting(db, "cast", JSON.stringify({ msg: Number(ctx.match![1]), last: 0, ok: 0, fail: 0 }));
+    await setSetting(db, "cast", JSON.stringify({ from: ctx.from.id, msg: Number(ctx.match![1]), last: 0, ok: 0, fail: 0 }));
     await show(ctx, "ارسال شروع شد و در دسته‌های ۲۰ تایی انجام می‌شود. گزارش پایان را می‌فرستم.");
   });
 
@@ -202,14 +306,16 @@ export function admin(db: any, adminId: number) {
 
   // پاسخ مدیر به درخواست‌های پنل
   only.on("message", async (ctx, next) => {
-    const what = await getSetting(db, "admin_wait");
+    const what = await getSetting(db, `admin_wait:${ctx.from!.id}`);
     const text = ctx.message.text?.trim();
     if (!what) return next();
     if (text && (text.startsWith("/") || (Object.values(MENU) as string[]).includes(text))) {
-      await wait("");
+      await wait(ctx, "");
       return next();
     }
-    await wait("");
+    await wait(ctx, "");
+    const need = needs(`a:ask:${what}`);
+    if (need && !(await permsOf(db, ctx.from!.id, adminId)).includes(need)) return next();
     if (what === "cast")
       return ctx.reply("این پیام برای همه ارسال شود؟", {
         reply_parameters: { message_id: ctx.message.message_id },
@@ -241,8 +347,15 @@ export function admin(db: any, adminId: number) {
       await setSetting(db, "bot_off", text);
       return ctx.reply("ربات برای پرسش جدید خاموش شد 🔴", { reply_markup: back() });
     }
-    const u = await one("SELECT id FROM users WHERE id = ? OR lower(username) = lower(?)",
+    const u = await one("SELECT id, name FROM users WHERE id = ? OR lower(username) = lower(?)",
       Number(text) || 0, text.replace("@", ""));
+    if (what === "newadmin") {
+      if (!u) return ctx.reply("پیدا نشد. اول باید ربات را /start کند.", { reply_markup: back() });
+      if (locked(ctx, u.id)) return ctx.reply("این کاربر را نمی‌توان تغییر داد.", { reply_markup: back() });
+      if (!(await getAdmin(db, u.id))) await saveAdmin(db, u.id, { name: u.name, perms: [] });
+      const [t, kb] = await adminView(u.id);
+      return ctx.reply(t, { reply_markup: kb });
+    }
     const [t, kb] = await userView(u?.id ?? 0);
     await ctx.reply(t, { reply_markup: kb });
   });

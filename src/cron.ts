@@ -32,11 +32,11 @@ async function broadcast(db: any, api: Api, adminId: number) {
     .bind(job.last).all();
   if (!results.length) {
     await setSetting(db, "cast", "");
-    await api.sendMessage(adminId, `✉️ ارسال همگانی تمام شد. موفق: ${job.ok} | ناموفق: ${job.fail}`);
+    await api.sendMessage(job.from ?? adminId, `✉️ ارسال همگانی تمام شد. موفق: ${job.ok} | ناموفق: ${job.fail}`);
     return;
   }
   for (const u of results as any[]) {
-    await api.copyMessage(u.id, adminId, job.msg).then(() => job.ok++, () => job.fail++);
+    await api.copyMessage(u.id, job.from ?? adminId, job.msg).then(() => job.ok++, () => job.fail++);
     job.last = u.id;
   }
   await setSetting(db, "cast", JSON.stringify(job));
